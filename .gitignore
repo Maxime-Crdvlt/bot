@@ -1,5 +1,8 @@
-# Environnement virtuel & caches Python
+# Environnement virtuel
 .venv/
 
 # Secrets & configuration locale
 .env
+
+# Autre
+__pycache__/
