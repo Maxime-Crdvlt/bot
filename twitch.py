@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-from datetime import datetime
 import httpx
 import websockets
 from dotenv import load_dotenv
@@ -104,42 +103,116 @@ async def subscribe_event(client, header, event, condition, session_id, version=
     log(f"Subscribed to {event} (status {resp.status_code})")
 
 # Behavior of a notification for the `stream.online` event - HANDLE
-async def handle_stream_online(client, header, data, user_id):
+async def handle_stream_online(client, header, data, user_id, current_live):
     event = data["payload"]["event"]
     if event["type"] != "live":
-        return header
+        return header, current_live
     
     # Renouvelle l'access_token (utile si le bot tourne depuis plus de 4h)
     header = await get_header(client)
 
     stream = await get_stream_information(client, header, user_id)
+    stream_url = f"https://www.twitch.tv/{event['broadcaster_user_login']}"
     stream_title = "Live en cours !"
-    stream_category = "Inconnue"
+    stream_category_id = ""
+    stream_category = "Sans catégorie"
     stream_category_image = None
+    started_at = event["started_at"]
     if stream:
         stream_title = stream["title"]
-        stream_category = stream["game_name"]
-        game = await get_game_information(client, header, stream.get("game_id"))
+        stream_category_id = stream["game_id"]
+        stream_category = stream["game_name"] or "Sans catégorie"
+        game = await get_game_information(client, header, stream_category_id)
         if game:
             stream_category_image = (
                 game["box_art_url"]
                 .replace("{width}", "285")
                 .replace("{height}", "380")
             )
-
-    stream_url = f"https://www.twitch.tv/{event['broadcaster_user_login']}"
+    
     log(f"Live detected: {stream_title} ({stream_category})")
-    await send_live_embed(
+
+    message_id = await send_live_embed(
         client,
         stream_url,
         stream_title,
         stream_category,
         stream_category_image,
-        event["started_at"],
+        started_at,
     )
-    return header
+    current_live = {
+        "message_id": message_id,
+        "stream_url": stream_url,
+        "stream_title": stream_title,
+        "stream_category_id": stream_category_id,
+        "stream_category": stream_category,
+        "stream_category_image": stream_category_image,
+        "started_at": started_at,
+    }
+    return header, current_live
+
+# Behavior of a notification for the `stream.offline` event - HANDLE
+async def handle_stream_offline(client, current_live):
+    if current_live is None:
+        return None
+    await edit_live_embed(
+        client,
+        current_live["message_id"],
+        current_live["stream_url"],
+        current_live["stream_title"],
+        current_live["stream_category"],
+        current_live["stream_category_image"],
+        current_live["started_at"],
+        is_live=False,
+    )
+    return None
+
+# Behavior of a notification for the `channel.update` event - HANDLE
+async def handle_channel_update(client, header, data, current_live):
+    if current_live is None:
+        return header, None
+
+    event = data["payload"]["event"]
+    new_title = event["title"]
+    new_category_id = event["category_id"]
+    new_category = event["category_name"] or "Sans catégorie"
+    new_category_image = current_live["stream_category_image"]
+
+    if new_category_id != current_live["stream_category_id"]:
+        header = await get_header(client)
+        game = await get_game_information(client, header, new_category_id)
+        if game:
+            new_category_image = (
+                game["box_art_url"]
+                .replace("{width}", "285")
+                .replace("{height}", "380")
+            )
+        else: 
+            new_category_image = None
+
+    ok = await edit_live_embed(
+        client,
+        current_live["message_id"],
+        current_live["stream_url"],
+        new_title,
+        new_category,
+        new_category_image,
+        current_live["started_at"],
+        is_live=True,
+    )
+    if not ok:
+        return header, None
+
+    current_live.update({
+        "stream_title": new_title,
+        "stream_category": new_category,
+        "stream_category_id": new_category_id,
+        "stream_category_image": new_category_image,
+    })
+    return header, current_live
 
 async def main():
+    current_live = None
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
         while True:
             header = await get_header(client)
@@ -171,10 +244,17 @@ async def main():
                         keepalive_timeout = data["payload"]["session"]["keepalive_timeout_seconds"]
                         log(f"Session id : {session_id} - Timeout : {keepalive_timeout}")
                         await subscribe_event(client, header, "stream.online", {"broadcaster_user_id": user_id}, session_id)
+                        await subscribe_event(client, header, "stream.offline", {"broadcaster_user_id": user_id}, session_id)
+                        await subscribe_event(client, header, "channel.update", {"broadcaster_user_id": user_id}, session_id, version="2")
 
                     elif msg_type == "notification":
-                         if data["metadata"].get("subscription_type") == "stream.online":
-                            header = await handle_stream_online(client, header, data, user_id)
+                        sub_type = data["metadata"].get("subscription_type")
+                        if sub_type == "stream.online":
+                            header, current_live = await handle_stream_online(client, header, data, user_id, current_live)
+                        elif sub_type == "stream.offline":
+                            current_live = await handle_stream_offline(client, current_live)
+                        elif sub_type == "channel.update":
+                            header, current_live = await handle_channel_update(client, header, data, current_live)
 
                     elif msg_type == "session_reconnect":
                         reconnect_url = data["payload"]["session"]["reconnect_url"]

@@ -11,8 +11,8 @@ if not WEBHOOK_URL:
 
 EMBED_COLOR_LIVE = 0xBDEEFF
 EMBED_COLOR_OFFLINE = 0x7D7D7D
-LIVE_ICON_URL = ""
-OFFLINE_ICON_URL = ""
+LIVE_ICON_URL = "https://raw.githubusercontent.com/Maxime-Crdvlt/bot/main/assets/twitch-live.gif"
+OFFLINE_ICON_URL = "https://raw.githubusercontent.com/Maxime-Crdvlt/bot/main/assets/twitch-offline-848494.png"
 
 def build_embed(stream_url, stream_title, stream_category, stream_category_image=None, started_at=None, is_live=True):
     if is_live:
